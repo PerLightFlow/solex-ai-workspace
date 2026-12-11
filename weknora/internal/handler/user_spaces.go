@@ -211,11 +211,12 @@ func (h *UserSpaceHandler) Register(r *gin.RouterGroup) {
 		spaceResponse(c, v, e)
 	})
 	type resourceRequest struct {
-		Kind     string `json:"kind"`
-		ID       string `json:"id"`
-		Tenant   uint64 `json:"source_tenant_id"`
-		Edit     bool   `json:"allow_edit"`
-		Download bool   `json:"allow_download"`
+		Kind             string  `json:"kind"`
+		ID               string  `json:"id"`
+		Tenant           uint64  `json:"source_tenant_id"`
+		Edit             bool    `json:"allow_edit"`
+		Download         bool    `json:"allow_download"`
+		ExpectedRevision *string `json:"expected_grant_revision"`
 	}
 	g.POST("/:space/resources", func(c *gin.Context) {
 		var q resourceRequest
@@ -223,7 +224,7 @@ func (h *UserSpaceHandler) Register(r *gin.RouterGroup) {
 			spaceResponse(c, nil, spaces.ErrInvalid)
 			return
 		}
-		spaceResponse(c, nil, h.service.Share(c.Request.Context(), c.Param("space"), q.Kind, q.ID, q.Tenant, q.Edit, q.Download))
+		spaceResponse(c, nil, h.service.SaveShare(c.Request.Context(), c.Param("space"), q.Kind, q.ID, q.Tenant, q.Edit, q.Download, q.ExpectedRevision))
 	})
 	g.DELETE("/:space/resources", func(c *gin.Context) {
 		var q resourceRequest

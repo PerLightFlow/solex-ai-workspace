@@ -20,7 +20,10 @@ async function load() {
   if (canEdit.value) recycled.value = (await get(`/api/v1/spaces/knowledge-bases/${kb.value}/recycle-bin`)).data || []
 }
 async function history(value: string) {
-  id.value = value; preview.value = null
+  id.value = value
+  preview.value = null
+  versions.value = []
+  revision.value = ''
   const response = await get(`/api/v1/spaces/knowledge/${value}/versions`)
   versions.value = response.data.versions; revision.value = response.data.revision
 }
@@ -42,7 +45,13 @@ onMounted(() => run(load))
     <nav><t-button :variant="mode === 'versions' ? 'base' : 'outline'" @click="mode = 'versions'">文档版本</t-button><t-button v-if="canEdit" :variant="mode === 'recycle' ? 'base' : 'outline'" @click="mode = 'recycle'">回收站</t-button></nav>
     <section v-if="mode === 'versions'" class="columns">
       <aside><form @submit.prevent="page = 1; run(load)"><t-input v-model="keyword" placeholder="搜索文件" /><t-button type="submit" variant="outline">搜索</t-button></form><button v-for="d in documents" :key="d.id" class="doc" :class="{ selected: id === d.id }" @click="run(() => history(d.id))">{{ d.title || d.file_name }}</button><t-pagination v-model="page" :total="total" :page-size="50" size="small" :show-page-size="false" @change="run(load)" /></aside>
-      <article><p v-if="!id">选择一份文档查看历史。分块与 Wiki 页面仍可在各自编辑器查看、恢复内容版本。</p><p v-else-if="!versions.length">当前为初始版本。后续修改时将保留历史；迁移前未保存的版本无法重建。</p>
+      <article :aria-busy="busy">
+        <p v-if="!id">选择一份文档查看历史。分块与 Wiki 页面仍可在各自编辑器查看、恢复内容版本。</p>
+        <template v-else-if="!revision">
+          <p v-if="busy">正在加载文档版本…</p>
+          <t-button v-else variant="outline" @click="run(() => history(id))">重试加载版本</t-button>
+        </template>
+        <p v-else-if="!versions.length">当前为初始版本。后续修改时将保留历史；迁移前未保存的版本无法重建。</p>
         <div v-for="v in versions" :key="v.id" class="version"><div><strong>{{ when(v.created_at) }}</strong><p>{{ v.actor_name || '系统' }} · {{ v.automatic ? '自动整理' : '人工修改' }}<span v-if="v.revision === revision"> · 当前内容</span></p></div><t-button size="small" variant="text" @click="run(async () => { preview = (await get(`/api/v1/spaces/knowledge/${id}/versions/${v.id}`)).data })">查看</t-button><t-button v-if="canEdit && v.revision !== revision" size="small" variant="outline" @click="confirm('将此历史原件恢复为新版本，现有内容也会保留。', () => restore(v.id))">恢复</t-button></div>
         <section v-if="preview" class="preview"><h2>{{ preview.title }}</h2><p>{{ preview.file_name }}</p><pre>{{ preview.content || JSON.stringify(preview.custom_metadata, null, 2) }}</pre></section>
       </article>

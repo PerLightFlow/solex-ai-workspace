@@ -9,7 +9,9 @@ export interface PermissionSource { space_id: string; space_name: string; role: 
 export interface Resource {
   kind: 'knowledge_base' | 'agent'; id: string; name: string; source_tenant_id: number; owned: boolean
   access: { read: boolean; edit: boolean; download: boolean; manage: boolean; sources: PermissionSource[] }
-  grant?: { allow_edit: boolean; allow_download: boolean }
+  grant?: { id: string; updated_at: string; allow_edit: boolean; allow_download: boolean }
+  unavailable_reason?: 'knowledge_unavailable' | 'knowledge_selection_required' | 'agent_unavailable'
+  dependent_agents?: string[]
 }
 export interface Invitation { email?: string; space_name?: string; id: string; space_id: string; expires_at: string }
 export interface InviteCandidate { id: string; username: string; email: string }
@@ -31,6 +33,7 @@ export const changeRole = (id: string, user: string, role: SpaceRole) => put(`${
 export const removeMember = (id: string, user: string) => del(`${base}/${segment(id)}/members/${segment(user)}`)
 export const transferSpace = (id: string, user_id: string) => post(`${base}/${segment(id)}/transfer`, { user_id })
 export const deleteSpace = (id: string) => del(`${base}/${segment(id)}`)
-export const shareResource = (id: string, resource: Pick<Resource, 'kind' | 'id' | 'source_tenant_id'>, allow_edit: boolean, allow_download: boolean) => post(`${base}/${segment(id)}/resources`, { ...resource, allow_edit, allow_download })
+export const shareResource = (id: string, resource: Pick<Resource, 'kind' | 'id' | 'source_tenant_id'>, allow_edit: boolean, allow_download: boolean, expected_grant_revision?: string) =>
+  post(`${base}/${segment(id)}/resources`, { ...resource, allow_edit, allow_download, expected_grant_revision })
 export const unshareResource = (id: string, resource: Pick<Resource, 'kind' | 'id' | 'source_tenant_id'>) => del(`${base}/${segment(id)}/resources`, resource)
 export const transferResource = (id: string, resource: Pick<Resource, 'kind' | 'id' | 'source_tenant_id'>) => post(`${base}/${segment(id)}/resources/transfer`, resource)

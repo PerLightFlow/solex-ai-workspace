@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
@@ -13,14 +14,18 @@ import (
 )
 
 type Resource struct {
-	Kind           string            `json:"kind"`
-	ID             string            `json:"id"`
-	SourceTenantID uint64            `json:"source_tenant_id"`
-	Name           string            `json:"name"`
-	Owned          bool              `json:"owned"`
-	Access         Access            `json:"access"`
-	Grant          *types.SpaceGrant `json:"grant,omitempty"`
+	Kind              string            `json:"kind"`
+	ID                string            `json:"id"`
+	SourceTenantID    uint64            `json:"source_tenant_id"`
+	Name              string            `json:"name"`
+	Owned             bool              `json:"owned"`
+	Access            Access            `json:"access"`
+	Grant             *types.SpaceGrant `json:"grant,omitempty"`
+	UnavailableReason string            `json:"unavailable_reason,omitempty"`
+	DependentAgents   []string          `json:"dependent_agents,omitempty"`
 }
+
+var errAgentKnowledgeUnavailable = fmt.Errorf("%w: 智能体依赖的知识库授权已失效", ErrForbidden)
 
 func (s *Service) resourceName(ctx context.Context, kind, id string, tenant uint64) (string, error) {
 	switch kind {
@@ -51,11 +56,16 @@ func (s *Service) resourceName(ctx context.Context, kind, id string, tenant uint
 }
 
 func (s *Service) Resources(ctx context.Context, space string) ([]Resource, error) {
+	return s.resources(ctx, space, true)
+}
+
+func (s *Service) resources(ctx context.Context, space string, includeAgentStatus bool) ([]Resource, error) {
 	u, e := s.actor(ctx)
 	if e != nil {
 		return nil, e
 	}
-	if _, e = s.member(ctx, s.db, space, u.ID, 1); e != nil {
+	membership, e := s.member(ctx, s.db, space, u.ID, 1)
+	if e != nil {
 		return nil, e
 	}
 	var grants []types.SpaceGrant
@@ -91,12 +101,58 @@ func (s *Service) Resources(ctx context.Context, space string) ([]Resource, erro
 		g := &grants[i]
 		add(g.Kind, g.ResourceID, g.SourceTenantID, false, g)
 	}
+	if includeAgentStatus {
+		s.describeAgentAvailability(ctx, result, RoleLevel(membership.Role) >= 3)
+	}
 	return result, nil
+}
+
+func (s *Service) describeAgentAvailability(ctx context.Context, resources []Resource, managesSpace bool) {
+	dependents := map[string][]string{}
+	for i := range resources {
+		resource := &resources[i]
+		if resource.Kind != "agent" {
+			continue
+		}
+		var agent types.CustomAgent
+		if err := s.db.WithContext(ctx).First(&agent, "id=? AND tenant_id=?", resource.ID, resource.SourceTenantID).Error; err != nil {
+			resource.UnavailableReason = "agent_unavailable"
+			continue
+		}
+		switch err := s.checkAgentKnowledge(ctx, &agent); {
+		case errors.Is(err, errAgentKnowledgeUnavailable):
+			resource.UnavailableReason = "knowledge_unavailable"
+		case errors.Is(err, ErrInvalid):
+			resource.UnavailableReason = "knowledge_selection_required"
+		case err != nil:
+			resource.UnavailableReason = "agent_unavailable"
+		}
+		if agent.Config.KBSelectionMode == "selected" {
+			for _, kb := range agent.Config.KnowledgeBases {
+				if !slices.Contains(dependents[kb], resource.Name) {
+					dependents[kb] = append(dependents[kb], resource.Name)
+				}
+			}
+		}
+	}
+	for i := range resources {
+		resource := &resources[i]
+		if resource.Kind == "knowledge_base" && resource.Grant != nil && (managesSpace || resource.Access.Manage) {
+			slices.Sort(dependents[resource.ID])
+			resource.DependentAgents = dependents[resource.ID]
+		}
+	}
 }
 
 // Share requires source ownership AND publishing rights in the target space.
 // Receivers cannot grant more than the source owner chose, including admins.
 func (s *Service) Share(ctx context.Context, space, kind, id string, tenant uint64, edit, download bool) error {
+	return s.SaveShare(ctx, space, kind, id, tenant, edit, download, nil)
+}
+
+// SaveShare compares the displayed grant under the resource lock. An empty
+// expected revision requests a new grant. A nil revision supports existing clients.
+func (s *Service) SaveShare(ctx context.Context, space, kind, id string, tenant uint64, edit, download bool, expectedRevision *string) error {
 	u, e := s.actor(ctx)
 	if e != nil {
 		return e
@@ -140,6 +196,21 @@ func (s *Service) Share(ctx context.Context, space, kind, id string, tenant uint
 		}
 		var previous types.SpaceGrant
 		err := tx.Where("space_id=? AND kind=? AND resource_id=? AND source_tenant_id=?", space, kind, id, tenant).First(&previous).Error
+		if expectedRevision != nil {
+			var currentRevision string
+			switch {
+			case err == nil:
+				currentRevision = previous.ID + "@" + previous.UpdatedAt.Format(time.RFC3339Nano)
+			case !errors.Is(err, gorm.ErrRecordNotFound):
+				return err
+			}
+			if currentRevision != *expectedRevision {
+				return ErrConflict
+			}
+			if err == nil && edit == previous.AllowEdit && download == previous.AllowDownload {
+				return nil
+			}
+		}
 		now := time.Now().UTC()
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			previous = types.SpaceGrant{ID: uuid.NewString(), SpaceID: space, Kind: kind, ResourceID: id, SourceTenantID: tenant, SharedBy: u.ID, AllowEdit: edit, AllowDownload: download, HistoryFrom: now, CreatedAt: now, UpdatedAt: now}
@@ -236,24 +307,37 @@ func (s *Service) Agent(ctx context.Context, id string, tenant uint64) (*types.C
 	if e = s.db.WithContext(ctx).First(&agent, "id=? AND tenant_id=?", id, tenant).Error; e != nil {
 		return nil, ErrNotFound
 	}
-	if !s.IsPersonalOwner(ctx, "agent", id, tenant) {
+	if err := s.checkAgentKnowledge(ctx, &agent); err != nil {
+		return nil, err
+	}
+	return &agent, nil
+}
+
+func (s *Service) checkAgentKnowledge(ctx context.Context, agent *types.CustomAgent) error {
+	if !s.IsPersonalOwner(ctx, "agent", agent.ID, agent.TenantID) {
 		if agent.Config.KBSelectionMode == "all" || agent.Config.KBSelectionMode == "" {
-			return nil, fmt.Errorf("%w: 请所有者明确共享智能体的知识库清单", ErrInvalid)
+			return fmt.Errorf("%w: 请所有者明确共享智能体的知识库清单", ErrInvalid)
 		}
 		if agent.Config.KBSelectionMode == "selected" {
 			for _, id := range agent.Config.KnowledgeBases {
 				var kb types.KnowledgeBase
-				if e = s.db.WithContext(ctx).First(&kb, "id=?", id).Error; e != nil {
-					return nil, ErrForbidden
+				if err := s.db.WithContext(ctx).First(&kb, "id=?", id).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return errAgentKnowledgeUnavailable
+					}
+					return err
 				}
-				ka, err := s.Check(ctx, "knowledge_base", id, kb.TenantID)
-				if err != nil || !ka.Read {
-					return nil, fmt.Errorf("%w: 智能体依赖的知识库授权已失效", ErrForbidden)
+				ka, err := s.checkAccess(ctx, "knowledge_base", id, kb.TenantID)
+				if err != nil {
+					return err
+				}
+				if !ka.Read {
+					return errAgentKnowledgeUnavailable
 				}
 			}
 		}
 	}
-	return &agent, nil
+	return nil
 }
 
 // Transfer changes logical ownership atomically. Physical paths and indexes

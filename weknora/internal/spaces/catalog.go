@@ -17,7 +17,7 @@ func (s *Service) Catalog(ctx context.Context, kind string) ([]Resource, error) 
 	result := []Resource{}
 	seen := map[string]bool{}
 	for _, space := range list {
-		rows, err := s.Resources(ctx, space.ID)
+		rows, err := s.resources(ctx, space.ID, false)
 		if err != nil {
 			return nil, err
 		}

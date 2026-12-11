@@ -174,3 +174,77 @@ func TestAgentSelectionRequiresUsersOwnLiveKnowledgeAccess(t *testing.T) {
 	require.NoError(t, s.Unshare(c[0], o.ID, "knowledge_base", "private", 1))
 	require.ErrorIs(t, s.ValidateAgentKnowledgeSelection(c[1], config), ErrForbidden)
 }
+
+func TestSpaceShowsWhetherMemberCanUseSharedAgentAfterKnowledgeRevocation(t *testing.T) {
+	s, c := fixture(t)
+	space, err := s.Create(c[0], "算法组", "")
+	require.NoError(t, err)
+	otherSpace, err := s.Create(c[0], "项目组", "")
+	require.NoError(t, err)
+	join(t, s, c[0], c[1], space.ID, "u2@example.test")
+	join(t, s, c[0], c[2], space.ID, "u3@example.test")
+	join(t, s, c[0], c[2], otherSpace.ID, "u3@example.test")
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,name) VALUES('kb',1,'项目资料')").Error)
+	require.NoError(t, s.db.Exec(`INSERT INTO custom_agents(id,tenant_id,name,config) VALUES('agent',1,'助手','{"kb_selection_mode":"selected","knowledge_bases":["kb"]}')`).Error)
+	require.NoError(t, s.Share(c[0], space.ID, "knowledge_base", "kb", 1, false, false))
+	require.NoError(t, s.Share(c[0], otherSpace.ID, "knowledge_base", "kb", 1, false, false))
+	require.NoError(t, s.Share(c[0], space.ID, "agent", "agent", 1, false, false))
+
+	rows, err := s.Resources(c[0], space.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		if row.Kind == "knowledge_base" {
+			require.Equal(t, []string{"助手"}, row.DependentAgents)
+		}
+	}
+	require.NoError(t, s.Unshare(c[0], space.ID, "knowledge_base", "kb", 1))
+	rows, err = s.Resources(c[1], space.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "agent", rows[0].ID)
+	require.Equal(t, "knowledge_unavailable", rows[0].UnavailableReason)
+	agents, err := s.SharedAgents(c[1])
+	require.NoError(t, err)
+	require.Empty(t, agents)
+	rows, err = s.Resources(c[2], space.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Empty(t, rows[0].UnavailableReason, "the other space still grants knowledge access")
+	agents, err = s.SharedAgents(c[2])
+	require.NoError(t, err)
+	require.Len(t, agents, 1)
+
+	require.NoError(t, s.Share(c[0], space.ID, "knowledge_base", "kb", 1, false, false))
+	rows, err = s.Resources(c[1], space.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Empty(t, row.UnavailableReason)
+		require.Empty(t, row.DependentAgents, "a viewer does not manage revocation")
+	}
+}
+
+func TestSavingShareWithStaleGrantPreservesCurrentPermissions(t *testing.T) {
+	s, c := fixture(t)
+	space, err := s.Create(c[0], "算法组", "")
+	require.NoError(t, err)
+	join(t, s, c[0], c[1], space.ID, "u2@example.test")
+	require.NoError(t, s.SetMemberRole(c[0], space.ID, "u2", "editor"))
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,name) VALUES('kb',1,'项目资料')").Error)
+	newGrant := ""
+	require.NoError(t, s.SaveShare(c[0], space.ID, "knowledge_base", "kb", 1, true, true, &newGrant))
+	require.ErrorIs(t, s.SaveShare(c[0], space.ID, "knowledge_base", "kb", 1, false, false, &newGrant), ErrConflict)
+	rows, err := s.Resources(c[0], space.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	grant := rows[0].Grant
+	require.NotNil(t, grant)
+	revision := grant.ID + "@" + grant.UpdatedAt.Format(time.RFC3339Nano)
+	require.NoError(t, s.SaveShare(c[0], space.ID, "knowledge_base", "kb", 1, true, false, &revision))
+	require.ErrorIs(t, s.SaveShare(c[0], space.ID, "knowledge_base", "kb", 1, false, true, &revision), ErrConflict)
+	access, err := s.Check(c[1], "knowledge_base", "kb", 1)
+	require.NoError(t, err)
+	require.True(t, access.Edit)
+	require.False(t, access.Download)
+}

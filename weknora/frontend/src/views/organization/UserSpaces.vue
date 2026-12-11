@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'
 import { useAuthStore } from '@/stores/auth'
@@ -28,7 +28,20 @@ const allowEdit = ref(false), allowDownload = ref(false)
 const manage = computed(() => detailReady.value && selected.value && api.roleLevel[selected.value.my_role] >= 3)
 const publish = computed(() => detailReady.value && selected.value && !selected.value.archived && api.roleLevel[selected.value.my_role] >= 2)
 const self = computed(() => auth.user?.id || '')
-const resource = computed(() => candidates.value.find(r => `${r.kind}:${r.id}` === choice.value))
+const resourceKey = (r: Pick<api.Resource, 'kind' | 'id' | 'source_tenant_id'>) => `${r.kind}:${r.source_tenant_id}:${r.id}`
+const spaceGrants = ref<api.Resource[]>([])
+const grantsByResource = computed(() => new Map(spaceGrants.value.map(r => [resourceKey(r), r.grant])))
+const resource = computed(() => candidates.value.find(r => resourceKey(r) === choice.value))
+const currentGrant = computed(() => grantsByResource.value.get(choice.value))
+const agentUnavailableText = {
+  knowledge_unavailable: '引用的知识库已不可访问。请联系资源所有者恢复授权或调整智能体引用。',
+  knowledge_selection_required: '请联系智能体所有者明确选择可共享的知识库。',
+  agent_unavailable: '暂时无法检查智能体状态，请刷新后重试。',
+}
+watch(choice, () => {
+  allowEdit.value = currentGrant.value?.allow_edit ?? false
+  allowDownload.value = currentGrant.value?.allow_download ?? false
+}, { flush: 'sync' })
 const actionLabel: Record<string, string> = { 'space.created': '创建空间', 'member.invited': '邀请成员', 'member.joined': '加入空间', 'member.role_changed': '调整成员权限', 'space.transferred': '移交空间', 'resource.created': '创建空间资源', 'resource.shared': '修改共享授权', 'resource.unshared': '撤回共享', 'resource.transferred': '移交资源', 'space.archived': '归档空间', 'space.reopened': '恢复空间', 'space.admin_handover': '管理员移交空间', 'resource.admin_handover': '管理员移交共享资源' }
 const when = (value: string) => new Date(value).toLocaleString()
 
@@ -53,6 +66,7 @@ function clearDetail() {
   resources.value = []
   events.value = []
   pendingInvites.value = []
+  shareVisible.value = false
 }
 function leaveSpace() {
   selected.value = null
@@ -86,24 +100,46 @@ async function create() {
   await api.createSpace(name.value.trim(), description.value.trim()); createVisible.value = false; name.value = ''; description.value = ''; await refresh()
 }
 async function openShare() {
-  const [kb, agents] = await Promise.all([get('/api/v1/knowledge-bases'), get('/api/v1/agents')])
+  const space = selected.value
+  if (!space || !publish.value) return
+  const [kb, agents, currentResources] = await Promise.all([
+    get('/api/v1/knowledge-bases'), get('/api/v1/agents'), api.listResources(space.id),
+  ])
+  if (selected.value?.id !== space.id) return
+  choice.value = ''
+  spaceGrants.value = currentResources
   candidates.value = [
     ...(Array.isArray(kb.data) ? kb.data : []).map((r: any) => ({ ...r, kind: 'knowledge_base' })),
     ...(Array.isArray(agents.data) ? agents.data : []).filter((r: any) => !r.is_builtin).map((r: any) => ({ ...r, kind: 'agent' })),
   ].map((r: any) => ({ ...r, source_tenant_id: r.tenant_id }))
-  choice.value = ''; allowEdit.value = false; allowDownload.value = false; shareVisible.value = true
+  shareVisible.value = true
 }
 async function share() {
-  if (!resource.value || !selected.value) return
-  await api.shareResource(selected.value.id, resource.value, allowEdit.value, allowDownload.value)
+  if (!resource.value || !selected.value || !publish.value || !shareVisible.value) return
+  const grant = currentGrant.value
+  const expectedRevision = grant ? `${grant.id}@${grant.updated_at}` : ''
+  const download = resource.value.kind === 'knowledge_base' ? allowDownload.value : (grant?.allow_download ?? false)
+  await api.shareResource(selected.value.id, resource.value, allowEdit.value, download, expectedRevision)
   shareVisible.value = false; await refresh()
 }
 async function useResource(r: api.Resource) {
   if (r.kind === 'knowledge_base') { await router.push(`/platform/knowledge-bases/${r.id}`); return }
+  if (r.unavailable_reason) return
   settings.selectAgent(r.id, String(r.source_tenant_id))
   const response = await createSessions({})
   if (!response.data?.id) throw new Error('无法创建对话')
   await router.push({ path: `/platform/chat/${response.data.id}`, query: { agent_id: r.id, source_tenant_id: String(r.source_tenant_id) } })
+}
+function confirmUnshare(r: api.Resource) {
+  const spaceId = selected.value?.id
+  if (!spaceId) return
+  const impact = r.dependent_agents?.length
+    ? ` 当前空间的「${r.dependent_agents.join('、')}」依赖此知识库。失去知识库访问权的成员将无法使用这些智能体。`
+    : ''
+  confirm(`撤回此空间的共享关系，原资源保留。用户仍可能通过其他空间获得授权。${impact}`, async () => {
+    await api.unshareResource(spaceId, r)
+    await refresh()
+  })
 }
 async function editAgent(r: api.Resource) {
   editingAgent.value = (await get(`/api/v1/agents/${r.id}`, { headers: { 'X-Source-Tenant-ID': r.source_tenant_id } })).data
@@ -127,6 +163,7 @@ onMounted(() => run(refresh))
           <t-tag>{{ r.kind === 'agent' ? '智能体' : '知识库' }}</t-tag>
           <h2>{{ r.name }}</h2>
           <p>{{ r.owned ? `归属：${selected.name}` : '共享原件' }} · {{ r.access.edit ? '可编辑' : '只读使用' }} · {{ r.access.download ? '可下载' : '不开放原文件下载' }}</p>
+          <p v-if="r.unavailable_reason" class="notice">{{ agentUnavailableText[r.unavailable_reason] }}</p>
           <details v-if="r.access.sources.length">
             <summary>权限来源</summary>
             <p v-for="source in r.access.sources" :key="source.space_id">
@@ -135,10 +172,10 @@ onMounted(() => run(refresh))
             </p>
           </details>
           <div class="actions">
-            <t-button @click="run(() => useResource(r))">{{ r.kind === 'agent' ? '使用智能体' : '打开知识库' }}</t-button>
-            <t-button v-if="r.kind === 'agent' && r.access.edit" variant="text" @click="run(() => editAgent(r))">编辑智能体</t-button>
+            <t-button :disabled="!!r.unavailable_reason" @click="run(() => useResource(r))">{{ r.unavailable_reason ? '智能体暂不可用' : r.kind === 'agent' ? '使用智能体' : '打开知识库' }}</t-button>
+            <t-button v-if="r.kind === 'agent' && r.access.edit && !r.unavailable_reason" variant="text" @click="run(() => editAgent(r))">编辑智能体</t-button>
             <t-button v-if="r.access.manage && manage && !selected.archived && !r.owned" variant="text" @click="confirm('将资源所有权交给此共享空间，原文件与链接保持不变。', async () => { await api.transferResource(selected!.id, r); await refresh() })">移交空间</t-button>
-            <t-button v-if="manage && !r.owned" variant="text" theme="danger" @click="confirm('撤回此空间的共享关系，原资源保留。用户仍可能通过其他空间获得授权。', async () => { await api.unshareResource(selected!.id, r); await refresh() })">撤回共享</t-button>
+            <t-button v-if="!r.owned && (manage || r.access.manage)" variant="text" theme="danger" @click="confirmUnshare(r)">撤回共享</t-button>
           </div>
         </article>
         <p v-if="!resources.length" class="empty">尚未发布资源。共享知识库默认只读；需要协作时明确开启“允许修改原件”。</p>
@@ -149,7 +186,7 @@ onMounted(() => run(refresh))
     </template>
     <t-dialog v-model:visible="createVisible" header="创建共享空间" :confirm-btn="{ content: '创建', disabled: !name.trim(), loading: busy }" @confirm="run(create)"><label>名称<t-input v-model="name" :maxlength="100" /></label><label>说明<t-textarea v-model="description" :maxlength="2000" /></label><p>创建后你是空间所有者，邀请的成员默认是使用者。</p></t-dialog>
     <SpaceInviteDialog v-if="selected" v-model:visible="inviteVisible" :space-id="selected.id" :space-name="selected.name" @invited="run(refresh)" />
-    <t-dialog v-model:visible="shareVisible" header="共享我的资源" :confirm-btn="{ content: '确认共享', disabled: !resource, loading: busy }" @confirm="run(share)"><label>选择资源<select v-model="choice"><option value="" disabled>请选择</option><option v-for="r in candidates" :key="`${r.kind}:${r.id}`" :value="`${r.kind}:${r.id}`">{{ r.kind === 'agent' ? '智能体' : '知识库' }} · {{ r.name }}</option></select></label><label class="check"><input v-model="allowEdit" type="checkbox" />{{ resource?.kind === 'agent' ? '允许修改智能体配置' : '允许修改原件' }}</label><p v-if="allowEdit" class="notice">编辑者及以上成员的修改将影响原件，以及使用它的其他共享空间；{{ resource?.kind === 'knowledge_base' ? '文档修改会保留人员、时间与版本记录。' : '保存前请核对提示词及知识库范围。' }}</p><label v-if="resource?.kind === 'knowledge_base'" class="check"><input v-model="allowDownload" type="checkbox" />允许下载原文件</label><p v-if="resource?.kind === 'agent'">智能体必须明确选择知识库；所选知识库须先向此空间授权，不会自动共享你的全部个人资料。</p></t-dialog>
+    <t-dialog v-model:visible="shareVisible" :header="currentGrant ? '管理共享授权' : '共享我的资源'" :confirm-btn="{ content: currentGrant ? '保存授权' : '确认共享', disabled: !resource, loading: busy }" @confirm="run(share)"><label>选择资源<select v-model="choice"><option value="" disabled>请选择</option><option v-for="r in candidates" :key="resourceKey(r)" :value="resourceKey(r)">{{ r.kind === 'agent' ? '智能体' : '知识库' }} · {{ r.name }}{{ grantsByResource.get(resourceKey(r)) ? '（已共享）' : '' }}</option></select></label><label class="check"><input v-model="allowEdit" type="checkbox" />{{ resource?.kind === 'agent' ? '允许修改智能体配置' : '允许修改原件' }}</label><p v-if="allowEdit" class="notice">编辑者及以上成员的修改将影响原件，以及使用它的其他共享空间；{{ resource?.kind === 'knowledge_base' ? '文档修改会保留人员、时间与版本记录。' : '保存前请核对提示词及知识库范围。' }}</p><label v-if="resource?.kind === 'knowledge_base'" class="check"><input v-model="allowDownload" type="checkbox" />允许下载原文件</label><p v-if="resource?.kind === 'agent'">智能体必须明确选择知识库；所选知识库须先向此空间授权，不会自动共享你的全部个人资料。</p></t-dialog>
     <KnowledgeBaseEditorModal :visible="kbCreateVisible" mode="create" :owner-space-id="selected?.id" @update:visible="kbCreateVisible = $event" @success="run(refresh)" />
     <AgentEditorModal :visible="agentEditorVisible" :mode="editingAgent ? 'edit' : 'create'" :agent="editingAgent" :owner-space-id="editingAgent ? undefined : selected?.id" @update:visible="agentEditorVisible = $event" @success="run(refresh)" />
     <t-dialog v-model:visible="recycleVisible" header="知识库与智能体回收站" :footer="false"><p>仅显示你有管理权限的资源。恢复知识库同时恢复此次删除的文档与 Wiki。</p><p v-if="!recycledResources.length">回收站为空</p><div v-for="r in recycledResources" :key="r.resource_id" class="member"><div>{{ r.title }}<small>{{ when(r.expires_at) }} 到期</small></div><t-button @click="run(async () => { await post('/api/v1/spaces/recycled-resources/restore', { kind: r.kind, id: r.resource_id, tenant_id: r.tenant_id }); await openRecycle(); await refresh() })">恢复</t-button></div></t-dialog>
