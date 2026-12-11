@@ -80,9 +80,12 @@ class PageAssets(HTMLParser):
         self.in_title = False
         self.title = ''
         self.assets = []
+        self.revisions = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == 'meta' and attrs.get('name') == 'solex-frontend-revision':
+            self.revisions.append(attrs.get('content'))
         if tag == 'title':
             self.in_title = True
         asset = attrs.get('src', '') if tag == 'script' else attrs.get('href', '') if tag == 'link' else ''
@@ -98,7 +101,7 @@ class PageAssets(HTMLParser):
             self.title += value
 
 
-def check_ui(base, branded=True):
+def check_ui(base, branded=True, expected_revision=None):
     opener = request.build_opener(request.ProxyHandler({}))
     with opener.open(base + '/login', timeout=10) as response:
         page = response.read().decode()
@@ -106,6 +109,8 @@ def check_ui(base, branded=True):
     parsed.feed(page)
     if branded and (not parsed.title.startswith('SOLEX') or 'weknora' in parsed.title.lower()):
         raise RuntimeError('Frontend title did not match SOLEX')
+    if expected_revision is not None and parsed.revisions != [expected_revision]:
+        raise RuntimeError('Served frontend source revision differs from the selected image')
     if not parsed.assets:
         raise RuntimeError('Frontend contains no compiled application assets')
     for path in parsed.assets:
@@ -121,11 +126,11 @@ def check_ui(base, branded=True):
     return config
 
 
-def wait_ui(base, branded=True, expected_config=None, seconds=90):
+def wait_ui(base, branded=True, expected_config=None, seconds=90, expected_revision=None):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
-            config = check_ui(base, branded)
+            config = check_ui(base, branded, expected_revision=expected_revision)
             if expected_config is not None and config != expected_config:
                 raise RuntimeError('Public authentication configuration changed')
             return

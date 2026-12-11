@@ -36,9 +36,12 @@ class Page(HTMLParser):
         self.title = ''
         self.in_title = False
         self.assets = []
+        self.revisions = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == 'meta' and attrs.get('name') == 'solex-frontend-revision':
+            self.revisions.append(attrs.get('content'))
         if tag == 'title': self.in_title = True
         if tag == 'script' and attrs.get('src'): self.assets.append(attrs['src'])
         if tag == 'link' and attrs.get('rel') in ('stylesheet', 'modulepreload') and attrs.get('href'):
@@ -91,12 +94,14 @@ def validate_backend(directory, revision):
     return match[1]
 
 
-def validate_dist(directory):
+def validate_dist(directory, revision):
     directory = Path(directory).absolute()
     parser = Page()
     parser.feed(plain_file(directory / 'index.html').read_text())
     if not parser.title.strip().startswith('SOLEX') or not parser.assets:
         raise ValueError('A completed SOLEX frontend bundle is required')
+    if parser.revisions != [revision]:
+        raise ValueError('Frontend build source revision must match the full backend source revision')
     has_script = False
     for asset in parser.assets:
         parsed = urlsplit(asset)
@@ -134,7 +139,7 @@ def prepare(backend_dir, dist, destination, revision, schema_before=136):
     if destination.exists() or destination.is_symlink() or destination.parent.resolve() != destination.parent.absolute():
         raise ValueError('Choose a new destination under an existing regular parent directory')
     binary_hash = validate_backend(backend_dir, revision)
-    dist_hash = validate_dist(dist)
+    dist_hash = validate_dist(dist, revision)
     for name in SCRIPTS: plain_file(SOURCE / name)
     plain_file(UI_SOURCE / 'deploy.py')
     for name in ('Dockerfile', '50x.html', '.dockerignore'): plain_file(UI_SOURCE / name)

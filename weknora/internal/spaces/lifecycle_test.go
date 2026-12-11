@@ -2,10 +2,11 @@ package spaces
 
 import (
 	"context"
-	"github.com/Tencent/WeKnora/internal/types"
-	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
+
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/stretchr/testify/require"
 )
 
 func TestArchiveAndAdministratorHandover(t *testing.T) {
@@ -37,6 +38,36 @@ func TestArchiveAndAdministratorHandover(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, "owner", rows[0].Role)
 	require.ErrorIs(t, s.RequireAccountDeletionReady(c[2], "u2"), ErrConflict)
+}
+
+func TestArchiveLookupFailureDeniesSharedSpaceWrites(t *testing.T) {
+	s, c := fixture(t)
+	space, err := s.Create(c[0], "共享资料", "")
+	require.NoError(t, err)
+	join(t, s, c[0], c[1], space.ID, "u2@example.test")
+	join(t, s, c[0], c[2], space.ID, "u3@example.test")
+	require.NoError(t, s.SetMemberRole(c[0], space.ID, "u2", "editor"))
+	require.NoError(t, s.db.Exec("INSERT INTO knowledge_bases(id,tenant_id,name) VALUES ('owned',1,'空间所有'), ('shared',1,'协作原件')").Error)
+	require.NoError(t, s.Transfer(c[0], "knowledge_base", "owned", 1, space.ID))
+	require.NoError(t, s.Share(c[0], space.ID, "knowledge_base", "shared", 1, true, true))
+	// No archived-state row is a legitimate state for a newly created space.
+	require.NoError(t, s.Require(c[0], "knowledge_base", "owned", 1, "manage"))
+	require.NoError(t, s.Require(c[1], "knowledge_base", "shared", 1, "edit"))
+	require.NoError(t, s.Archive(c[0], space.ID, true))
+	// Model an unavailable state query while the rest of the database works.
+	require.NoError(t, s.db.Exec("ALTER TABLE solex_space_state RENAME TO unavailable_archive_state").Error)
+
+	t.Run("ownership cannot silently permit management", func(t *testing.T) {
+		require.Error(t, s.Require(c[0], "knowledge_base", "owned", 1, "manage"))
+	})
+	t.Run("grant cannot silently permit editing", func(t *testing.T) {
+		require.Error(t, s.Require(c[1], "knowledge_base", "shared", 1, "edit"))
+		require.NoError(t, s.Require(c[2], "knowledge_base", "shared", 1, "read"))
+	})
+	t.Run("new invitations are denied", func(t *testing.T) {
+		_, err := s.Invite(c[0], space.ID, "u4@example.test")
+		require.Error(t, err)
+	})
 }
 
 func TestKnowledgeBaseRecycleRestoresOnlyItsLiveChildren(t *testing.T) {

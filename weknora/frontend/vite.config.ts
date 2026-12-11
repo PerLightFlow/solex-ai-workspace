@@ -17,10 +17,10 @@ const FRONTEND_VERSION = pkg.version ?? 'unknown'
 function resolveFrontendCommit(): string {
   const fromEnv = process.env.VITE_FRONTEND_COMMIT || process.env.GITHUB_SHA
   if (fromEnv) {
-    return fromEnv.slice(0, 7)
+    return /^[a-f\d]{7,40}$/.test(fromEnv) ? fromEnv : 'unknown'
   }
   try {
-    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+    return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
       .toString()
       .trim()
   } catch {
@@ -91,7 +91,7 @@ function pdfJsWasmAssets(): Plugin {
 export default defineConfig({
   define: {
     __FRONTEND_VERSION__: JSON.stringify(FRONTEND_VERSION),
-    __FRONTEND_COMMIT__: JSON.stringify(FRONTEND_COMMIT),
+    __FRONTEND_COMMIT__: JSON.stringify(FRONTEND_COMMIT.slice(0, 7)),
   },
   build: {
     modulePreload: {
@@ -140,6 +140,13 @@ export default defineConfig({
   plugins: [
     vue(),
     vueJsx(),
+    {
+      name: 'solex-frontend-revision',
+      apply: 'build',
+      transformIndexHtml() {
+        return [{ tag: 'meta', attrs: { name: 'solex-frontend-revision', content: FRONTEND_COMMIT }, injectTo: 'head' }]
+      },
+    },
     embedHtmlDevFallback(),
     pdfJsWasmAssets(),
   ],

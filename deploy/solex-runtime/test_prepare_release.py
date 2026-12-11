@@ -34,6 +34,7 @@ class PrepareReleaseTests(unittest.TestCase):
             'libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x12345678)\n')
         (self.dist / 'index.html').write_text(
             '<!doctype html><title>SOLEX 企业知识工作台</title>'
+            f'<meta name="solex-frontend-revision" content="{REVISION}">'
             '<script type="module" src="/assets/main.js"></script>')
         (self.dist / 'assets').mkdir()
         (self.dist / 'assets/main.js').write_text('console.log("SOLEX");\n')
@@ -89,6 +90,20 @@ class PrepareReleaseTests(unittest.TestCase):
     def test_rejects_requested_commit_different_from_build(self):
         with self.assertRaisesRegex(ValueError, 'source revision'):
             self.prepare(OTHER_REVISION)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_frontend_built_from_another_commit(self):
+        index = self.dist / 'index.html'
+        index.write_text(index.read_text().replace(REVISION, OTHER_REVISION))
+        with self.assertRaisesRegex(ValueError, 'Frontend build source revision'):
+            release.prepare(self.backend, self.dist, self.output, REVISION, schema_before=137)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_frontend_without_full_source_revision(self):
+        index = self.dist / 'index.html'
+        index.write_text(index.read_text().replace(REVISION, REVISION[:7]))
+        with self.assertRaisesRegex(ValueError, 'Frontend build source revision'):
+            release.prepare(self.backend, self.dist, self.output, REVISION, schema_before=137)
         self.assertFalse(self.output.exists())
 
     def test_rejects_receipt_that_does_not_match_embedded_binary_commit(self):

@@ -2,12 +2,14 @@ package spaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
+	"time"
+
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"strings"
-	"time"
 )
 
 // Archiving freezes collaborative content without removing its readers.
@@ -19,12 +21,23 @@ type SpaceState struct {
 }
 
 func (SpaceState) TableName() string { return "solex_space_state" }
-func (s *Service) archived(ctx context.Context, db *gorm.DB, id string) bool {
+func (s *Service) archived(ctx context.Context, db *gorm.DB, id string) (bool, error) {
 	var state SpaceState
-	return db.WithContext(ctx).First(&state, "space_id=?", id).Error == nil && state.Archived
+	err := db.WithContext(ctx).First(&state, "space_id=?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read space archive state: %w", err)
+	}
+	return state.Archived, nil
 }
 func (s *Service) requireWritableSpace(ctx context.Context, db *gorm.DB, id string) error {
-	if s.archived(ctx, db, id) {
+	archived, err := s.archived(ctx, db, id)
+	if err != nil {
+		return err
+	}
+	if archived {
 		return fmt.Errorf("%w: 空间已归档，请先恢复空间", ErrConflict)
 	}
 	return nil

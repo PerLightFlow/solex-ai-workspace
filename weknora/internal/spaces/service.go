@@ -143,7 +143,13 @@ func (s *Service) checkAccess(ctx context.Context, kind, id string, tenant uint6
 	if owner.OwnerSpaceID != "" {
 		if m, e := s.member(ctx, s.db, owner.OwnerSpaceID, u.ID, 1); e == nil {
 			a.Read, a.Download = true, true
-			a.Edit, a.Manage = RoleLevel(m.Role) >= 2 && !s.archived(ctx, s.db, owner.OwnerSpaceID), RoleLevel(m.Role) >= 3 && !s.archived(ctx, s.db, owner.OwnerSpaceID)
+			if level := RoleLevel(m.Role); level >= 2 {
+				archived, err := s.archived(ctx, s.db, owner.OwnerSpaceID)
+				if err != nil {
+					return Access{}, err
+				}
+				a.Edit, a.Manage = !archived, !archived && level >= 3
+			}
 			var org types.Organization
 			if e := s.db.WithContext(ctx).First(&org, "id=?", owner.OwnerSpaceID).Error; e != nil {
 				return a, e
@@ -165,7 +171,14 @@ func (s *Service) checkAccess(ctx context.Context, kind, id string, tenant uint6
 			continue
 		}
 		a.Read = true
-		row.AllowEdit = row.AllowEdit && RoleLevel(row.Role) >= 2 && !s.archived(ctx, s.db, row.SpaceID)
+		row.AllowEdit = row.AllowEdit && RoleLevel(row.Role) >= 2
+		if row.AllowEdit {
+			archived, err := s.archived(ctx, s.db, row.SpaceID)
+			if err != nil {
+				return Access{}, err
+			}
+			row.AllowEdit = !archived
+		}
 		a.Edit = a.Edit || row.AllowEdit
 		a.Download = a.Download || row.AllowDownload
 		a.addSource(row)

@@ -10,6 +10,14 @@ import deploy
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_login_page_with_wrong_source_revision_is_rejected(self):
+        page = (b'<title>SOLEX</title><script src="/assets/index.js"></script>'
+                b'<meta name="solex-frontend-revision" content="' + b'a' * 40 + b'">')
+        with patch.object(deploy.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = io.BytesIO(page)
+            with self.assertRaisesRegex(RuntimeError, 'Served frontend source revision'):
+                deploy.check_ui('http://127.0.0.1:18085', expected_revision='b' * 40)
+
     def test_only_the_ui_image_line_changes(self):
         before = b'# keep formatting\r\nDB_PASSWORD="test-secret"\r\nWEKNORA_UI_IMAGE="example/ui:old" # prior\r\nUI_PORT=8080\r\n'
         after = deploy.replace_image_setting(before, 'solex/solex-ui:123')

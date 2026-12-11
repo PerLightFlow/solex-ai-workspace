@@ -236,7 +236,7 @@ def rehearse(package, state, meta, ui):
               (f"{with_directory['files']}:/data/files", f"{with_directory['docreader']}:/tmp/docreader:ro"),
               bindings(18084, 8080))
         start(FRONTEND, web, refs[1], {'APP_HOST': app}, ports=bindings(18085, 80))
-        ui.wait_ui(CANDIDATE_UI)
+        ui.wait_ui(CANDIDATE_UI, expected_revision=target[FRONTEND]['revision'])
         admin = verify_api(CANDIDATE_API, target[APP], login)
         # Only the isolated copy is opened for synthetic account registration.
         admin.call('PUT', '/system/admin/settings/auth.registration_mode', {'value': 'self_serve'})
@@ -260,11 +260,12 @@ def rehearse(package, state, meta, ui):
     print('Isolated permission acceptance passed; rehearsal containers and database removed.')
 
 
-def update_image_settings(state, previous, target, *, check_only=False):
+def update_image_settings(state, previous, target, *, check_only=False, allow_already_target=False):
     changes = {key: (previous[name]['ref'], target[name]['ref'])
                for key, name in zip(('WEKNORA_APP_IMAGE', 'WEKNORA_UI_IMAGE'), APPS, strict=True)}
     script = (
         'changes = ' + repr(changes) + '\ncheck_only = ' + repr(check_only) + '\n' +
+        'allow_already_target = ' + repr(allow_already_target) + '\n' +
         """import os
 from pathlib import Path
 import re
@@ -277,11 +278,18 @@ if not stat.S_ISREG(st.st_mode):
     raise RuntimeError('Expected a regular .env file')
 raw = path.read_bytes()
 updated = raw
-for key, (old, new) in changes.items():
+current = []
+for key, (_, new) in changes.items():
     pattern = rb'(?m)^' + key.encode() + rb'=([^\\r\\n]*)'
-    if re.findall(pattern, raw) != [old.encode()]:
-        raise RuntimeError('Saved image setting changed')
+    matches = re.findall(pattern, raw)
+    if len(matches) != 1:
+        raise RuntimeError('Expected exactly one saved value per image setting')
+    current.append(matches[0])
     updated = re.sub(pattern, lambda _: key.encode() + b'=' + new.encode(), updated)
+expected = [old.encode() for old, _ in changes.values()]
+desired = [new.encode() for _, new in changes.values()]
+if current != expected and not (allow_already_target and current == desired):
+    raise RuntimeError('Saved image settings changed')
 if not check_only and updated != raw:
     fd, temp = tempfile.mkstemp(prefix='.solex-release-', dir=path.parent)
     try:
@@ -294,10 +302,13 @@ if not check_only and updated != raw:
         if path.read_bytes() != raw:
             raise RuntimeError('Configuration changed during the update')
         os.replace(temp, path)
+        if path.read_bytes() != updated:
+            raise RuntimeError('Saved image settings changed after the update')
     finally:
         Path(temp).unlink(missing_ok=True)
 """)
-    root_helper(script, state, readonly=check_only, image=previous[APP]['id'])
+    helper_image = target[APP] if allow_already_target else previous[APP]
+    root_helper(script, state, readonly=check_only, image=helper_image['id'])
 
 
 def switch_containers(original, target, backup_suffix, verify):
@@ -354,10 +365,8 @@ def publish(state, previous, target, revision, ui, outcome, expected_migrations)
     original = {name: inspect(name) for name in APPS}
     report = {'previous': previous, 'target': target, 'migration_digest': expected_migrations, 'schema': SCHEMA}
     journal = state / (outcome + '-pending.json')
-    env_changed = False
 
     def verify():
-        nonlocal env_changed
         action(APP, 'start')
         wait_health(APP)
         check_schema()
@@ -366,12 +375,12 @@ def publish(state, previous, target, revision, ui, outcome, expected_migrations)
             raise RuntimeError('Effective access or an authorization record changed')
         action(FRONTEND, 'start')
         wait_health(FRONTEND)
-        ui.wait_ui(PUBLIC, expected_config=auth if auth is not None else admin.call('GET', '/auth/config'))
+        ui.wait_ui(PUBLIC, expected_config=auth if auth is not None else admin.call('GET', '/auth/config'),
+                   expected_revision=None if rollback else target[FRONTEND]['revision'])
         verify_running_images(target)
         if before != background_identity():
             raise RuntimeError('A background service changed during the release')
         update_image_settings(state, previous, target)
-        env_changed = True
         save_json(state / (outcome + '.json'), {
             **report, 'completed_at': time.time(), 'authorization_records_unchanged': True,
             'effective_admin_access_compared': access is not None,
@@ -385,8 +394,9 @@ def publish(state, previous, target, revision, ui, outcome, expected_migrations)
     try:
         switch_containers(original, target, revision[:12] + '-' + outcome, verify)
     except BaseException:
-        if env_changed:
-            update_image_settings(state, target, previous)
+        # The helper can persist .env before its result reaches this process.
+        # Accept either complete known pair, and keep the journal on conflict.
+        update_image_settings(state, target, previous, allow_already_target=True)
         verify_running_images(previous)
         ui.wait_ui(PUBLIC, expected_config=auth)
         save_json(state / (outcome + '-failed.json'), {'restored': previous, 'schema': SCHEMA})

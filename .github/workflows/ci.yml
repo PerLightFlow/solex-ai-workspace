@@ -90,6 +90,7 @@ jobs:
             src/views/agent/managedAgentSave.test.ts \
             src/views/system/agentRuntimeSettings.test.ts \
             src/views/knowledge/components/DocumentFolderEntries.test.ts \
+            src/views/organization/UserSpaces.test.ts \
             src/views/settings/SkillSettings.filters.test.ts
       - run: npm run type-check
       - run: npm run build

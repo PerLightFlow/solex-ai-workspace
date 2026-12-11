@@ -19,13 +19,14 @@ async function openRecycle(){recycledResources.value=(await get("/api/v1/spaces/
 
 const router = useRouter(), auth = useAuthStore(), settings = useSettingsStore()
 const spaces = ref<api.Space[]>([]), selected = ref<api.Space | null>(null)
+const detailReady = ref(false)
 const members = ref<api.Member[]>([]), resources = ref<api.Resource[]>([]), events = ref<api.Event[]>([])
 const invitations = ref<api.Invitation[]>([]), busy = ref(false), error = ref('')
 const tab = ref('resources'), createVisible = ref(false), shareVisible = ref(false), inviteVisible = ref(false)
 const name = ref(''), description = ref(''), candidates = ref<api.Resource[]>([]), choice = ref('')
 const allowEdit = ref(false), allowDownload = ref(false)
-const manage = computed(() => selected.value && api.roleLevel[selected.value.my_role] >= 3)
-const publish = computed(() => selected.value && !selected.value.archived && api.roleLevel[selected.value.my_role] >= 2)
+const manage = computed(() => detailReady.value && selected.value && api.roleLevel[selected.value.my_role] >= 3)
+const publish = computed(() => detailReady.value && selected.value && !selected.value.archived && api.roleLevel[selected.value.my_role] >= 2)
 const self = computed(() => auth.user?.id || '')
 const resource = computed(() => candidates.value.find(r => `${r.kind}:${r.id}` === choice.value))
 const actionLabel: Record<string, string> = { 'space.created': '创建空间', 'member.invited': '邀请成员', 'member.joined': '加入空间', 'member.role_changed': '调整成员权限', 'space.transferred': '移交空间', 'resource.created': '创建空间资源', 'resource.shared': '修改共享授权', 'resource.unshared': '撤回共享', 'resource.transferred': '移交资源', 'space.archived': '归档空间', 'space.reopened': '恢复空间', 'space.admin_handover': '管理员移交空间', 'resource.admin_handover': '管理员移交共享资源' }
@@ -41,15 +42,42 @@ async function refresh() {
   const [items, invites] = await Promise.all([api.listSpaces(), api.listInvitations()])
   spaces.value = items; invitations.value = invites
   if (selected.value) {
-    selected.value = items.find(s => s.id === selected.value?.id) || null
-    if (selected.value) await detail(selected.value)
+    const current = items.find(s => s.id === selected.value?.id)
+    if (current) await detail(current)
+    else leaveSpace()
   }
 }
+function clearDetail() {
+  detailReady.value = false
+  members.value = []
+  resources.value = []
+  events.value = []
+  pendingInvites.value = []
+}
+function leaveSpace() {
+  selected.value = null
+  error.value = ''
+  clearDetail()
+}
 async function detail(space: api.Space) {
+  clearDetail()
   selected.value = space
-  const [m, r, e] = await Promise.all([api.listMembers(space.id), api.listResources(space.id), api.listEvents(space.id)])
-  members.value = m; resources.value = r; events.value = e
- pendingInvites.value = manage.value ? (await get(`/api/v1/spaces/${space.id}/invitations`)).data : []
+  try {
+    const [nextMembers, nextResources, nextEvents, invites] = await Promise.all([
+      api.listMembers(space.id),
+      api.listResources(space.id),
+      api.listEvents(space.id),
+      api.roleLevel[space.my_role] >= 3 ? get(`/api/v1/spaces/${space.id}/invitations`) : null,
+    ])
+    if (selected.value?.id !== space.id) return
+    members.value = nextMembers
+    resources.value = nextResources
+    events.value = nextEvents
+    pendingInvites.value = invites?.data ?? []
+    detailReady.value = true
+  } catch (err) {
+    if (selected.value?.id === space.id) throw err
+  }
 }
 function confirm(message: string, fn: () => Promise<unknown>) {
   const dialog = DialogPlugin.confirm({ header: '确认操作', body: message, confirmBtn: '确认', cancelBtn: '取消', onConfirm: () => { dialog.hide(); void run(fn) } })
@@ -86,10 +114,12 @@ onMounted(() => run(refresh))
 
 <template>
   <main class="spaces-page" :aria-busy="busy">
-    <header><div><button v-if="selected" class="back" @click="selected = null">← 所有共享空间</button><h1>{{ selected?.name || '共享空间' }}</h1><p>{{ selected?.description || '按用户邀请成员，共享指定的知识库与智能体。个人空间始终仅自己使用。' }}</p></div><div v-if="!selected" class="actions"><t-button @click="createVisible = true">创建共享空间</t-button><t-button variant="outline" @click="run(openRecycle)">资源回收站</t-button></div><div v-else class="actions"><t-tag>{{ api.roleLabel[selected.my_role] }}</t-tag><t-tag v-if="selected.archived" theme="warning">已归档</t-tag><t-button v-if="manage && !selected.archived" variant="outline" @click="inviteVisible = true">邀请用户</t-button><t-button v-if="publish" @click="run(openShare)">共享我的资源</t-button><t-button v-if="publish" variant="outline" @click="kbCreateVisible = true">新建空间知识库</t-button><t-button v-if="publish" variant="outline" @click="editingAgent = null; agentEditorVisible = true">新建空间智能体</t-button></div></header>
+    <header><div><button v-if="selected" class="back" @click="leaveSpace">← 所有共享空间</button><h1>{{ selected?.name || '共享空间' }}</h1><p>{{ selected?.description || '按用户邀请成员，共享指定的知识库与智能体。个人空间始终仅自己使用。' }}</p></div><div v-if="!selected" class="actions"><t-button @click="createVisible = true">创建共享空间</t-button><t-button variant="outline" @click="run(openRecycle)">资源回收站</t-button></div><div v-else class="actions"><t-tag>{{ api.roleLabel[selected.my_role] }}</t-tag><t-tag v-if="selected.archived" theme="warning">已归档</t-tag><t-button v-if="manage && !selected.archived" variant="outline" @click="inviteVisible = true">邀请用户</t-button><t-button v-if="publish" @click="run(openShare)">共享我的资源</t-button><t-button v-if="publish" variant="outline" @click="kbCreateVisible = true">新建空间知识库</t-button><t-button v-if="publish" variant="outline" @click="editingAgent = null; agentEditorVisible = true">新建空间智能体</t-button></div></header>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <section v-if="!selected && invitations.length" class="invitations"><h2>待接受的邀请</h2><div v-for="i in invitations" :key="i.id">{{ i.space_name || '共享空间邀请' }} · {{ when(i.expires_at) }} 前有效<t-button size="small" @click="run(async () => { await api.acceptInvitation(i.id); await refresh() })">以使用者身份加入</t-button><t-button variant="text" @click="run(async () => { await del(`/api/v1/spaces/invitations/${i.id}`); await refresh() })">拒绝</t-button></div></section>
     <section v-if="!selected" class="space-grid"><button v-for="s in spaces" :key="s.id" class="space-card" @click="run(() => detail(s))"><strong>{{ s.name }}</strong><p>{{ s.description || '共享知识与协作' }}</p><span>{{ s.member_count }} 位成员 · {{ api.roleLabel[s.my_role] }}{{ s.archived ? ' · 已归档' : '' }}</span></button><p v-if="!spaces.length && !busy" class="empty">还没有共享空间。创建一个空间，或接受其他成员的邀请。</p></section>
+    <p v-else-if="!detailReady && busy" role="status">正在加载空间详情…</p>
+    <t-button v-else-if="!detailReady" variant="outline" @click="run(refresh)">重试加载</t-button>
     <template v-else>
       <nav class="tabs"><button v-for="entry in [['resources','资源'],['members','成员'],['events','动态'],['settings','设置']]" :key="entry[0]" :class="{ active: tab === entry[0] }" @click="tab = entry[0] || 'resources'">{{ entry[1] }}</button></nav>
       <section v-if="tab === 'resources'" class="resource-grid">
@@ -115,7 +145,7 @@ onMounted(() => run(refresh))
       </section>
       <section v-if="tab === 'members'"><div v-for="i in pendingInvites" :key="i.id" class="member"><div>{{ i.email }}<small>待接受 · {{ when(i.expires_at) }} 到期</small></div><t-button variant="text" @click="run(async () => { await del(`/api/v1/spaces/invitations/${i.id}`); await refresh() })">撤销邀请</t-button></div><div v-for="m in members" :key="m.user_id" class="member"><div><strong>{{ m.username }}</strong><small>{{ m.active ? '有效账号' : '账号已停用' }} · {{ when(m.joined_at) }} 加入</small></div><select v-if="manage && m.role !== 'owner' && (selected.my_role === 'owner' || m.role !== 'admin')" :value="m.role" :aria-label="`${m.username}的角色`" @change="run(async () => { await api.changeRole(selected!.id, m.user_id, ($event.target as HTMLSelectElement).value as api.SpaceRole); await refresh() })"><option value="viewer">使用者</option><option value="editor">编辑者</option><option v-if="selected.my_role === 'owner'" value="admin">管理员</option></select><span v-else>{{ api.roleLabel[m.role] }}</span><t-button v-if="m.role !== 'owner' && (selected.my_role === 'owner' || (manage && m.role !== 'admin') || m.user_id === self)" variant="text" theme="danger" @click="confirm('移除后，此用户不能再通过该空间访问资源。', async () => { await api.removeMember(selected!.id, m.user_id); await refresh() })">{{ m.user_id === self ? '退出' : '移除' }}</t-button><t-button v-if="selected.my_role === 'owner' && m.user_id !== self" variant="text" @click="confirm(`将空间所有权转交给 ${m.username}，你将保留管理员角色。`, async () => { await api.transferSpace(selected!.id, m.user_id); await refresh() })">转交所有权</t-button></div></section>
       <section v-if="tab === 'events'"><div v-for="event in events" :key="event.id" class="event"><time>{{ when(event.created_at) }}</time><strong>{{ members.find(m => m.user_id === event.actor_id)?.username || '已退出成员' }}</strong><span>{{ actionLabel[event.action] || event.action }}</span><span>{{ event.subject }}</span></div><p v-if="!events.length">暂无动态</p></section>
-      <section v-if="tab === 'settings'" class="settings"><h2>空间管理</h2><p>新邀请默认以使用者身份加入；个人资源的修改和下载能力由资源所有者授权。</p><p>空间所有者退出前须转交管理权；解散前须处理空间自有资源。</p><t-button v-if="selected.my_role === 'owner'" variant="outline" @click="confirm(selected.archived ? '恢复后成员可按原权限修改资料。' : '归档后保留阅读，停止新增和修改协作内容。', async () => { await put(`/api/v1/spaces/${selected!.id}/archive`, { archived: !selected!.archived }); await refresh() })">{{ selected.archived ? '恢复空间' : '归档空间' }}</t-button><t-button v-if="selected.my_role === 'owner'" theme="danger" variant="outline" @click="confirm('解散空间将解除共享关系，但不会删除个人原件。', async () => { await api.deleteSpace(selected!.id); selected = null; await refresh() })">解散共享空间</t-button></section>
+      <section v-if="tab === 'settings'" class="settings"><h2>空间管理</h2><p>新邀请默认以使用者身份加入；个人资源的修改和下载能力由资源所有者授权。</p><p>空间所有者退出前须转交管理权；解散前须处理空间自有资源。</p><t-button v-if="selected.my_role === 'owner'" variant="outline" @click="confirm(selected.archived ? '恢复后成员可按原权限修改资料。' : '归档后保留阅读，停止新增和修改协作内容。', async () => { await put(`/api/v1/spaces/${selected!.id}/archive`, { archived: !selected!.archived }); await refresh() })">{{ selected.archived ? '恢复空间' : '归档空间' }}</t-button><t-button v-if="selected.my_role === 'owner'" theme="danger" variant="outline" @click="confirm('解散空间将解除共享关系，但不会删除个人原件。', async () => { await api.deleteSpace(selected!.id); leaveSpace(); await refresh() })">解散共享空间</t-button></section>
     </template>
     <t-dialog v-model:visible="createVisible" header="创建共享空间" :confirm-btn="{ content: '创建', disabled: !name.trim(), loading: busy }" @confirm="run(create)"><label>名称<t-input v-model="name" :maxlength="100" /></label><label>说明<t-textarea v-model="description" :maxlength="2000" /></label><p>创建后你是空间所有者，邀请的成员默认是使用者。</p></t-dialog>
     <SpaceInviteDialog v-if="selected" v-model:visible="inviteVisible" :space-id="selected.id" :space-name="selected.name" @invited="run(refresh)" />
