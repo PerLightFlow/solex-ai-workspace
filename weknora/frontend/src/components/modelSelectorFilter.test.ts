@@ -45,7 +45,7 @@ test('VLM selection, knowledge-base and agent saves, and deletion preserve the s
   assert.match(kbEditorSource, /vlm_config = \{[\s\S]*model_id:[\s\S]*vllmModelId/)
   assert.match(agentEditorSource, /model-type="VLLM"[\s\S]*formData\.config\.vlm_model_id[\s\S]*formData\.config\.vlm_model_id = val/)
   assert.match(agentEditorSource, /const config = managedAgentConfig\(serializeAgentPrompts/)
-  assert.match(agentEditorSource, /updateAgent\(formData\.value\.id, payload\)/)
+  assert.match(agentEditorSource, /updateAgent\(formData\.value\.id, payload(?:,|\))/)
   assert.match(modelSettingsSource, /@confirm="deleteModel\(model\._modelType, model\.id\)"/)
   assert.match(modelSettingsSource, /allModels\.value\.find\(m => m\.id === modelId\)/)
   assert.match(modelSettingsSource, /await deleteModelAPI\(modelId\)/)

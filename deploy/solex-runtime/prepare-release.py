@@ -25,7 +25,8 @@ APP_RUNTIME = 'wechatopenai/weknora-app@sha256:25b20959b7456f7842ef55ed4feff3694
 UI_RUNTIME = 'wechatopenai/weknora-ui@sha256:df26705d866997db07f3da78dabedc4f594b383566a3996810c166a5c6bee393'
 SCRIPTS = ('apply.sh', 'deploy.py', 'api_client.py', 'acceptance.py', 'stream_check.py', 'attribution_check.py', 'runtime_settings_check.py',
            'file_generation_setup.py', 'file_generation_check.py', 'compose.file-generation.yaml',
-           'docker_control.py', 'account_handover_check.py', 'invite_picker_check.py', 'permission_sources_check.py', 'migrate-user-spaces.py', 'rehearse-user-spaces.py', 'spaces_check.py', 'deploy-user-spaces.py')
+           'docker_control.py', 'account_handover_check.py', 'invite_picker_check.py', 'permission_sources_check.py', 'migrate-user-spaces.py', 'rehearse-user-spaces.py', 'spaces_check.py', 'deploy-user-spaces.py',
+           'release-schema137.py')
 EVIDENCE = ('go-build-info.txt', 'runtime-libraries.txt', 'WeKnora.sha256')
 
 
@@ -135,6 +136,7 @@ def prepare(backend_dir, dist, destination, revision, schema_before=136):
     binary_hash = validate_backend(backend_dir, revision)
     dist_hash = validate_dist(dist)
     for name in SCRIPTS: plain_file(SOURCE / name)
+    plain_file(UI_SOURCE / 'deploy.py')
     for name in ('Dockerfile', '50x.html', '.dockerignore'): plain_file(UI_SOURCE / name)
     # Ship public prompt definitions with the source, not the upstream image's
     # defaults. Deliberately exclude config.yaml and local model/secret files.
@@ -177,6 +179,7 @@ def prepare(backend_dir, dist, destination, revision, schema_before=136):
     # Explicit allow-lists prevent backend build directories or local deployment
     # state from slipping into either Docker build context.
     for name in SCRIPTS: shutil.copy2(SOURCE / name, destination / name)
+    shutil.copy2(UI_SOURCE / 'deploy.py', destination / 'ui_release_checks.py')
     for name in EVIDENCE: shutil.copy2(backend_dir / name, evidence / name)
     shutil.copy2(backend_dir / 'WeKnora', app / 'WeKnora')
     os.chmod(app / 'WeKnora', 0o755)

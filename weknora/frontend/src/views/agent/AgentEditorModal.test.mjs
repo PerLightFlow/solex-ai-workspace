@@ -7,7 +7,7 @@ import { effectScope, nextTick, ref, watch } from 'vue'
 const source = readFileSync(new URL('./AgentEditorModal.vue', import.meta.url), 'utf8')
 
 test('editing uses the appropriate API and closes after a successful save', () => {
-  assert.match(source, /props\.systemBuiltin \? updateSystemAgent\(formData\.value\.id, payload\) : updateAgent\(formData\.value\.id, payload\)/)
+  assert.match(source, /props\.systemBuiltin \? updateSystemAgent\(formData\.value\.id, payload\) : updateAgent\(formData\.value\.id, payload, deploymentCapabilities\.userSpaces \? props\.agent\?\.tenant_id : undefined\)/)
   assert.match(source, /MessagePlugin\.success\(t\('agent\.messages\.updated'\)\);\s*emit\('success'\);\s*handleClose\(\);/)
 })
 

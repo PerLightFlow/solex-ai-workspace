@@ -48,6 +48,11 @@ var versionedSQLiteTables = []string{
 	"session_sandbox_assignments",
 	"sandbox_user_machines",
 	"system_builtin_agents",
+	"solex_space_members",
+	"solex_space_resources",
+	"solex_space_grants",
+	"solex_space_invitations",
+	"solex_content_versions",
 }
 
 // versionedSQLiteColumns maps each existing table to the columns that the
@@ -90,7 +95,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 53
+const expectedSQLiteMigrationVersion = 54
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

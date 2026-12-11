@@ -41,7 +41,9 @@ class RuntimeSettingsAcceptanceTests(unittest.TestCase):
                 payload = {'key': key, 'value': value}
             else:
                 payload = {'success': True}
-            return io.BytesIO(json.dumps(payload).encode())
+            response = io.BytesIO(json.dumps(payload).encode())
+            response.status = 200
+            return response
 
         client.opener = SimpleNamespace(open=respond)
         return client

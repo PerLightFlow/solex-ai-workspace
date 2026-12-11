@@ -43,6 +43,7 @@ jobs:
           go test -timeout 10m \
             ./internal/types \
             ./internal/runtime \
+            ./internal/spaces \
             ./internal/agent \
             ./internal/agent/collaboration \
             ./internal/application/repository \

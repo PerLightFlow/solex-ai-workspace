@@ -23,6 +23,37 @@
 
 本次备份及正式核验记录保存在 `/data/solexai/yongjun/build-cache/user-spaces-cutover-00f3bdfb5338/`，权限为私有。14 组隔离验收通过；正式页面和新注册账号核验通过。测试服务及隔离数据库已清理。
 
+## Schema 137 日常发布与回退
+
+已完成共享空间迁移的服务器日常使用 `release-schema137.py`。从同一 Git 提交构建 AnyDoc 后端与前端，保留后端构建证据，并设置 `VITE_FRONTEND_COMMIT` 为完整提交 SHA。将产物打包为 137 → 137：
+
+```bash
+python3 deploy/solex-runtime/prepare-release.py \
+  --backend-dir /path/to/backend-artifacts --dist /path/to/frontend-dist \
+  --output /path/to/new-release --source-revision "$revision" --schema-before 137
+```
+
+上传完整包到服务器的 `/data/solexai/yongjun/` 下。在包目录按顺序执行：
+
+```bash
+bash apply.sh rehearse
+bash apply.sh apply
+```
+
+`rehearse` 校验发布包，构建新镜像，核对两版迁移文件完全一致。它使用独立 PostgreSQL 数据库、Redis、文件目录和回环端口 `18084`、`18085`，验证页面、API 和普通账号权限。验收包含资源归属、跨空间来源、编辑、归档和撤销后的拒绝访问。测试写入只发生在数据库副本，结束后清理隔离容器、数据库和临时转储。重复发布同一镜像标签前应使用不同源码提交，避免覆盖正在运行的镜像。
+
+`apply` 核对隔离验收回执、实际镜像 ID、干净的 schema 137 与迁移完成记录。切换短时停止前端入口，再更换应用和前端容器。它校验应用版本、正常登录配置、静态资源、访问权限、授权记录和五个后台容器身份。成功后只更新服务器 `.env` 的两个镜像字段，记录新旧实际镜像 ID 与源码 SHA。核验出错时恢复原容器及镜像设置。
+
+如需回退，从**当前已应用版本的发布包**执行：
+
+```bash
+bash apply.sh rollback
+```
+
+回退从该版本的发布回执查找前一个镜像对，并核对当前容器身份和两个标签的实际 ID。保留前一版镜像直至回退窗口结束。回退只切换镜像和对应配置，数据库、文件、知识库索引与新增写入继续使用当前数据。即使当前前端或应用接口故障，仍可在 Docker 与 PostgreSQL 可用时核对镜像并执行回退。回退完成后检查恢复后的应用与前端、数据库版本、授权记录及后台容器。
+
+验收和切换回执位于 `/data/solexai/yongjun/build-cache/release-solex-runtime-<SHA前12位>/`，状态目录权限为 `0700`。若硬中断留下 `*-pending.json`，先按该文件核对两个镜像 ID、实际运行容器、同名 `-before-` 容器和 `.env` 的镜像字段。异常发生时保留旧镜像与业务数据，再恢复同一对容器及镜像配置。136 → 137 的一次性迁移使用上一节的专用流程。
+
 ## 行为
 
 - `SOLEX_MANAGED_RUNTIME=true` 启用；默认关闭，保持上游行为。

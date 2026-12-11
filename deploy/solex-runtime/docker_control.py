@@ -41,6 +41,10 @@ def inspect(name):
     return docker('GET', '/containers/' + quote(name, safe='') + '/json')
 
 
+def inspect_image(image):
+    return docker('GET', '/images/' + quote(image, safe='') + '/json')
+
+
 def exists(name):
     result = subprocess.run(['docker', 'container', 'inspect', name], capture_output=True)
     return result.returncode == 0
@@ -69,6 +73,16 @@ def clone(original, name, image=None, env=None, binds=None, ports=None, isolated
     if isolated:
         config['Labels'] = {'io.solex.test': 'user-spaces-rehearsal'}
         host['RestartPolicy'] = {'Name': 'no'}
+    if image is not None:
+        # Compose labels belong to the service. Image provenance belongs to
+        # the new image and must not be inherited from the old container.
+        labels = config.setdefault('Labels', {}) or {}
+        image_labels = inspect_image(image)['Config'].get('Labels') or {}
+        for key in ('org.opencontainers.image.revision', 'io.solex.runtime.release', 'io.solex.ui.release'):
+            labels.pop(key, None)
+            if key in image_labels:
+                labels[key] = image_labels[key]
+        config['Labels'] = labels
     if binds is not None:
         host['Binds'] = binds
         host.pop('Mounts', None)

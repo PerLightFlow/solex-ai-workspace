@@ -51,13 +51,8 @@
 
 1. 在完整源码中修改，运行相关检查并提交 Git。
 2. 后端或公共模板变化使用 [`solex-runtime`](../solex-runtime/README.md)；仅 UI 变化可使用 [`solex-ui`](../solex-ui/README.md)。两者均打包有源码 SHA 和校验清单的独立发布目录。
-3. 将发布包上传到现有 `select-chip-agent/releases/RELEASE_NAME/`，执行服务器已配置的受限入口：
-
-   ```bash
-   sudo -n /usr/local/sbin/chipagent-release apply RELEASE_NAME
-   ```
-
-4. 以发布验收结果、实际容器镜像标签和应用行为确认成功。发生失败时使用该版本保存的回退状态，保留新增业务数据。
+3. 当前 schema 137 实例将发布包上传到批准的服务器目录，按 [Schema 137 日常发布与回退](../solex-runtime/README.md#schema-137-日常发布与回退) 执行隔离验收、上线或镜像回退。
+4. 以发布验收回执、实际镜像 ID、镜像源码标签和应用行为确认成功。发生失败时使用该版本保存的回退状态，保留新增业务数据。
 
 完整发布工具假定现有实例已经初始化，包含 `active.json`、管理员登录信息和配置好的模型。首次从旧自研系统搬迁、原生账号引导、旧容器切换和一次性品牌迁移已完成，相关脚本仅保留在 Git 历史，不能再作为日常安装或回退入口。
 
@@ -73,4 +68,4 @@ frontend  solex/solex-ui:managed-40b9cd8df4b6
 revision  40b9cd8df4b6ea00c42edc00ab63e57da023af80
 ```
 
-应用源码、公共模板和全部 PostgreSQL/SQLite 迁移完整保留。当前完整发布工具明确支持 PostgreSQL 135/136 到 136、SQLite 源码迁移到 53；增加迁移前需重新审核兼容回退逻辑。此次仓库整理没有修改服务器 Compose、运行镜像或数据。
+应用源码、公共模板和全部 PostgreSQL/SQLite 迁移完整保留。当前共享空间版本使用 PostgreSQL 137、SQLite 源码迁移到 54。增加迁移前需重新审核兼容与回退逻辑。
